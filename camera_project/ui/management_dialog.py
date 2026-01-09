@@ -5,6 +5,7 @@ import sqlite3
 import os
 import bcrypt
 from .add_face_window import Add_Face_In_Training
+from .unknown_faces_dialog import UnknownFacesDialog
 
 class Management_Dialog(QDialog):
     """
@@ -44,10 +45,17 @@ class Management_Dialog(QDialog):
         # Add face tab
         add_face_widget = Add_Face_In_Training(self)
 
+        # Review unknown faces tab
+        review_faces_widget = QWidget()
+        review_layout = QVBoxLayout()
+        self.init_review_faces_ui(review_layout)
+        review_faces_widget.setLayout(review_layout)
+
         main_tab.addTab(creation_widget, "انشاء الحسابات")
         main_tab.addTab(management_widget, "معلومات قاعده البيانات")
         main_tab.addTab(settings_widget, "اعدادات الاكتشاف")
         main_tab.addTab(add_face_widget, "اضافه بصمه وجه")
+        main_tab.addTab(review_faces_widget, "مراجعة الوجوه")
 
         main_layout = QVBoxLayout(self)
         main_layout.addWidget(main_tab)
@@ -119,6 +127,19 @@ class Management_Dialog(QDialog):
         self.save_classname_button.setStyleSheet("background-color: #4e6ef2; color: white; padding: 10px; font-size: 16px;")
         self.save_classname_button.clicked.connect(self.save_data)
         layout.addWidget(self.save_classname_button)
+
+    def init_review_faces_ui(self, layout):
+        """Initializes the UI for the unknown faces review tab."""
+        layout.addWidget(QLabel("Manage faces that were not recognized by the system."))
+        review_button = QPushButton("Open Unknown Faces Gallery")
+        review_button.clicked.connect(self.open_unknown_faces_dialog)
+        layout.addWidget(review_button)
+        layout.addStretch()
+
+    def open_unknown_faces_dialog(self):
+        """Opens the dialog to review unknown faces."""
+        dialog = UnknownFacesDialog(self)
+        dialog.exec()
 
     def get_full_object_list(self):
         """Returns a list of all possible object classes."""
