@@ -2,6 +2,7 @@ import cv2
 import os
 import numpy as np
 import json
+import time
 
 class FaceRecognitionSystem:
     """
@@ -15,6 +16,8 @@ class FaceRecognitionSystem:
         if self.model_path and os.path.exists(self.model_path):
             self.recognizer.read(self.model_path)
         self.load_labels()
+        self.last_unknown_saved_time = 0
+        self.unknown_face_cooldown = 10 # seconds
 
     def train_model(self):
         """
@@ -45,14 +48,30 @@ class FaceRecognitionSystem:
         for (x, y, w, h) in faces:
             roi_gray = gray_frame[y:y+h, x:x+w]
             label, confidence = self.recognizer.predict(roi_gray)
-            # A lower confidence score is better. < 50 is a good threshold.
+
             if confidence < 50:
                 name = self.labels.get(label, "Unknown")
                 results.append(((x, y, w, h), name))
             else:
-                # If confidence is high, it's likely an unknown face.
-                results.append(((x, y, w, h), "Unknown"))
+                name = "Unknown"
+                results.append(((x, y, w, h), name))
+                # Save the unknown face if cooldown has passed
+                current_time = time.time()
+                if current_time - self.last_unknown_saved_time > self.unknown_face_cooldown:
+                    self.save_unknown_face(frame[y:y+h, x:x+w])
+                    self.last_unknown_saved_time = current_time
         return results
+
+    def save_unknown_face(self, face_image):
+        """Saves an image of an unknown face to a directory."""
+        save_dir = './data/unknown_faces'
+        if not os.path.exists(save_dir):
+            os.makedirs(save_dir)
+
+        timestamp = int(time.time())
+        filename = os.path.join(save_dir, f'unknown_{timestamp}.jpg')
+        cv2.imwrite(filename, face_image)
+        print(f"Saved unknown face to {filename}")
 
     def draw_results(self, frame, results):
         """

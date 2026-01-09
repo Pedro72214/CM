@@ -18,17 +18,16 @@ class Control_Panel(QWidget):
         control_layout = QVBoxLayout(self)
 
         # UI Elements
-        self.num_cameras_spinbox = QSpinBox(self)
-        self.num_cameras_spinbox.setMinimum(1)
-        self.num_cameras_spinbox.setMaximum(8)
-        self.num_cameras_spinbox.setValue(1)
+        self.manage_cameras_button = QPushButton("Manage Cameras", self)
 
         self.target_classes_list = QListWidget(self)
         self.target_classes_list.setSelectionMode(QListWidget.SelectionMode.MultiSelection)
 
         self.start_button = QPushButton("Start", self)
         self.stop_button = QPushButton("Stop", self)
+        self.add_zone_button = QPushButton("Add Zone")
         self.alert_settings_button = QPushButton("Alert Settings", self)
+        self.email_settings_button = QPushButton("Email Settings", self)
         self.set_alert_button = QPushButton("Set Alert Shape", self)
 
         # Layout
@@ -42,11 +41,12 @@ class Control_Panel(QWidget):
 
         control_layout.addLayout(header_control_layout)
         control_layout.addWidget(self.target_classes_list)
-        control_layout.addWidget(QLabel("Number of Cameras"))
-        control_layout.addWidget(self.num_cameras_spinbox)
+        control_layout.addWidget(self.manage_cameras_button)
         control_layout.addWidget(self.start_button)
         control_layout.addWidget(self.stop_button)
+        control_layout.addWidget(self.add_zone_button)
         control_layout.addWidget(self.alert_settings_button)
+        control_layout.addWidget(self.email_settings_button)
         control_layout.addWidget(self.set_alert_button)
 
         self.setLayout(control_layout)

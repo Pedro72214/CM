@@ -11,10 +11,14 @@ from collections import Counter
 from ..core.object_detection import ObjectDetection
 from ..core.face_recognition import FaceRecognitionSystem
 from ..threads.voice_listener_thread import VoiceListenerBot
+from ..utils.email_notifier import EmailNotifier
+from ..utils.camera_database import get_all_cameras
 from .camera_view import CameraView
 from .control_panel import Control_Panel
 from .excel_widget import Excel_Widget
 from .management_dialog import Management_Dialog
+from .email_config_dialog import EmailConfigDialog
+from .camera_management_dialog import CameraManagementDialog
 from ..utils.message_dialogs import MessagesDialog
 
 class MainWindow(QMainWindow, MessagesDialog):
@@ -29,16 +33,19 @@ class MainWindow(QMainWindow, MessagesDialog):
         # Initialize core components
         self.detector = ObjectDetection()
         self.detector.main_window = self
-        self.face_recognizer = FaceRecognitionSystem() # Create a single shared instance
+        self.face_recognizer = FaceRecognitionSystem()
+        self.email_notifier = EmailNotifier()
         self.engine = pyttsx3.init()
 
         # UI state
+        self.drawing_mode = False
         self.camera_views = []
         self.camera_info = {}
         self.alert_label = []
         self.report_data = []
         self.temp_detected = []
         self.last_save_time = time.time()
+        self.last_email_time = {} # Cooldown for email alerts
 
         self.init_ui()
 
@@ -70,10 +77,12 @@ class MainWindow(QMainWindow, MessagesDialog):
         self.control = Control_Panel(self.detector, self)
         self.control.start_button.clicked.connect(self.start_cameras)
         self.control.stop_button.clicked.connect(self.stop_cameras)
+        self.control.add_zone_button.clicked.connect(self.toggle_drawing_mode)
         self.control.alert_settings_button.clicked.connect(self.open_alert_settings)
+        self.control.email_settings_button.clicked.connect(self.open_email_config)
         self.control.set_alert_button.clicked.connect(self.open_alert_dialog)
+        self.control.manage_cameras_button.clicked.connect(self.open_camera_management)
         self.control.target_classes_list.itemSelectionChanged.connect(self.up_data_class_name)
-        self.control.num_cameras_spinbox.valueChanged.connect(self.start_cameras)
 
         # Main Display (stacked widget for different views)
         self.main_display = QStackedWidget()
@@ -136,23 +145,27 @@ class MainWindow(QMainWindow, MessagesDialog):
         self.main_display.setCurrentIndex(index)
 
     def start_cameras(self):
-        """Starts the camera feeds based on the control panel settings."""
+        """Starts camera feeds based on the database configuration."""
         self.stop_cameras()
-        max_cameras = self.control.num_cameras_spinbox.value()
+        cameras = get_all_cameras()
+
         target_classes = [item.text() for item in self.control.target_classes_list.selectedItems()]
         self.detector.target_classes = target_classes
 
-        # Reload labels in case they have changed
         self.face_recognizer.load_labels()
 
-        for i in range(max_cameras):
-            # Pass the shared face_recognizer instance to each view
-            camera_view = CameraView(i, self.detector, self.face_recognizer, self)
+        for i, cam in enumerate(cameras):
+            cam_id, cam_name, cam_type, cam_source = cam
+
+            # The source needs to be an integer for local webcams
+            source = int(cam_source) if cam_type == 'local' else cam_source
+
+            camera_view = CameraView(source, cam_name, i, self.detector, self.face_recognizer, self)
             self.camera_views.append(camera_view)
             self.scroll_layout.addWidget(camera_view, i // 2, i % 2)
             camera_view.start_camera()
-            self.camera_list_widget.addItem(f"Camera {i + 1}")
-            self.camera_info[f"Camera {i + 1}"] = {'count': 0, 'types': {}}
+            self.camera_list_widget.addItem(cam_name)
+            self.camera_info[cam_name] = {'count': 0, 'types': {}}
 
     def stop_cameras(self):
         """Stops all active camera feeds."""
@@ -163,22 +176,52 @@ class MainWindow(QMainWindow, MessagesDialog):
         self.camera_views.clear()
         self.camera_list_widget.clear()
 
+    def toggle_drawing_mode(self):
+        self.drawing_mode = not self.drawing_mode
+        for view in self.camera_views:
+            view.set_drawing_enabled(self.drawing_mode)
+
+        if self.drawing_mode:
+            self.control.add_zone_button.setText("Finish Drawing")
+            QMessageBox.information(self, "Drawing Mode",
+                                    "Drawing mode enabled. Click and drag on any camera feed to define a zone.")
+        else:
+            self.control.add_zone_button.setText("Add Zone")
+
     def up_data_class_name(self):
         """Updates the target classes for detection."""
         self.detector.target_classes = [item.text() for item in self.control.target_classes_list.selectedItems()]
 
-    def gui_update(self, camera_index, detected_count, label_counts):
+    def gui_update(self, camera_index, detected_count, label_counts, zone_detections):
         """Updates the GUI with detection information from a camera."""
-        camera_name = f"Camera {camera_index + 1}"
+        # This needs to be more robust, fetching the actual name from a list of camera objects
+        try:
+            camera_name = self.camera_views[camera_index].camera_name_label.text()
+        except IndexError:
+            camera_name = f"Camera {camera_index + 1}" # Fallback
+
         self.camera_info[camera_name] = {"count": detected_count, "types": label_counts}
 
-        detected_shapes = [label for label, count in label_counts.items() if count > 0 for _ in range(count)]
-        if detected_shapes:
-            self.temp_detected.append((camera_name, detected_shapes))
-            for label in detected_shapes:
+        # Handle general alerts and saving
+        all_detected_shapes = [label for label, count in label_counts.items() if count > 0 for _ in range(count)]
+        if all_detected_shapes:
+            self.temp_detected.append((camera_name, all_detected_shapes))
+            for label in all_detected_shapes:
                 if label in self.alert_label:
-                    self.speak_alert(f"Alert: {label} detected at {camera_name}")
-                    QMessageBox.warning(self, "Alert!", f"Alert!\nCamera: {camera_name}\nShape: {label}")
+                    # To avoid duplicate alerts, we only trigger voice/popup for non-zone alerts here
+                    if label not in zone_detections:
+                        self.speak_alert(f"Alert: {label} detected at {camera_name}")
+                        QMessageBox.warning(self, "Alert!", f"Alert!\nCamera: {camera_name}\nShape: {label}")
+
+        # Handle specific zone-based email alerts
+        if zone_detections:
+            view = self.camera_views[camera_index]
+            for label in zone_detections:
+                # Check if this specific object type is set for alerts
+                if label in self.alert_label:
+                    self.speak_alert(f"Alert: {label} detected in a zone at {camera_name}")
+                    QMessageBox.warning(self, "Zone Alert!", f"Alert!\nCamera: {camera_name}\nShape: {label} in zone")
+                    self.trigger_email_alert(camera_index, label, view)
 
         self.update_camera_list()
 
@@ -189,6 +232,30 @@ class MainWindow(QMainWindow, MessagesDialog):
             details = "\n".join([f" - {label}: {count}" for label, count in info["types"].items() if count > 0])
             self.camera_list_widget.addItem(f"{camera}\nDetected: {info['count']}\n{details}")
 
+    def trigger_email_alert(self, camera_index, detected_object, view):
+        """Sends an email alert if cooldown has passed."""
+        cooldown_period = 60 # Seconds
+        current_time = time.time()
+        last_sent = self.last_email_time.get(camera_index, 0)
+
+        if current_time - last_sent > cooldown_period:
+            if not self.email_notifier.is_configured():
+                print("Email alert triggered, but notifier is not configured.")
+                return
+
+            # Capture a frame for the email
+            success, frame = view.cap.read()
+            if success:
+                _, img_encoded = cv2.imencode('.jpg', frame)
+                image_data = img_encoded.tobytes()
+
+                camera_name = f"Camera {camera_index + 1}"
+                subject = f"Security Alert: {detected_object} Detected"
+                body = f"A '{detected_object}' was detected by {camera_name} in a restricted zone."
+
+                self.email_notifier.send_alert_email(subject, body, image_data)
+                self.last_email_time[camera_index] = current_time
+
     def open_window_admin(self):
         """Opens the admin management dialog."""
         if self.type_accont == 'Administrator': # Assuming this is the admin type
@@ -196,6 +263,18 @@ class MainWindow(QMainWindow, MessagesDialog):
             dialog.exec()
         else:
             self.Window_Warning('Access denied. Administrator privileges required.')
+
+    def open_camera_management(self):
+        """Opens the camera management dialog."""
+        dialog = CameraManagementDialog(self)
+        dialog.exec()
+        # Automatically restart cameras to apply changes
+        self.start_cameras()
+
+    def open_email_config(self):
+        """Opens the email configuration dialog."""
+        dialog = EmailConfigDialog(self)
+        dialog.exec()
 
     def open_alert_settings(self):
         """Opens the alert settings dialog."""
